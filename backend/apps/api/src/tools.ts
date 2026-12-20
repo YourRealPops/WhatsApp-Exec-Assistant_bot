@@ -18,6 +18,7 @@ import {
   startOfDayInTz,
   todayInTz,
 } from "@exec-assistant/calendar";
+import type { LlmConfig } from "@exec-assistant/ai";
 import type {
   ConnectCalendarResult,
   ConnectionStatusResult,
@@ -49,6 +50,10 @@ import { proposeEventCancellation, proposeEventChange } from "./proposals.js";
 import { ensureFreshCalendar } from "./calendar-freshness.js";
 import { requestCalendarDocument } from "./documents.js";
 import { clock, day, offsetLabel } from "./when.js";
+import { buildProfileTools } from "./profile-tools.js";
+import { buildDocumentTools } from "./document-tools.js";
+import type { DocumentStorage } from "@exec-assistant/storage";
+import type { Sender } from "@exec-assistant/whatsapp";
 
 export interface ToolContext {
   db: Db;
@@ -75,6 +80,17 @@ export interface ToolContext {
   reminderOffsets?: number[];
   maxOffsetMinutes?: number;
   document?: { maxEvents: number; maxDays: number };
+  /** Authoring model and delivery channel used by document-library tools. */
+  llm?: LlmConfig | null;
+  sender?: Sender | null;
+  /** The user's WhatsApp number, for delivering revised versions. */
+  phone?: string;
+  /** Private object storage for the document library. */
+  storage?: DocumentStorage | null;
+  /** Retention default and chunking for uploaded documents. */
+  documentLibrary?: { retentionDays: number; chunkSize: number; chunkOverlap: number };
+  /** Feature flags: profiles (Phase 1) and documents (Phase 2). */
+  features?: { profiles?: boolean; documents?: boolean };
 }
 
 /** One Google Calendar API error, plus a small set of conditionally-backed
@@ -203,6 +219,22 @@ export function buildTools(ctx: ToolContext): Record<string, ToolHandler> {
   }
 
   return {
+    ...(ctx.features?.profiles === false ? {} : buildProfileTools({ db, userId })),
+    ...(ctx.features?.documents === false
+      ? {}
+      : buildDocumentTools({
+          db,
+          userId,
+          llm: ctx.llm ?? null,
+          sender: ctx.sender ?? null,
+          phone: ctx.phone ?? "",
+          storage: ctx.storage ?? null,
+          config: ctx.documentLibrary ?? {
+            retentionDays: 7,
+            chunkSize: 1200,
+            chunkOverlap: 200,
+          },
+        })),
     list_events: async (args): Promise<ListEventsResult> => {
       await ensureDevEvents(db, userId, ctx.devCalendar);
       const dateStr = dayArg(args, tz);

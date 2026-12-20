@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+FROM node:22-slim AS base
+
+# Enable corepack and the pinned pnpm version declared in package.json.
+RUN corepack enable
+
+WORKDIR /app
+
+# Copy workspace manifests first for better layer caching.
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
+COPY apps/api/package.json apps/api/
+COPY packages/ai/package.json packages/ai/
+COPY packages/calendar/package.json packages/calendar/
+COPY packages/db/package.json packages/db/
+COPY packages/documents/package.json packages/documents/
+COPY packages/profiles/package.json packages/profiles/
+COPY packages/storage/package.json packages/storage/
+COPY packages/whatsapp/package.json packages/whatsapp/
+
+# Install all workspace dependencies (including devDeps needed for build).
+RUN pnpm install --frozen-lockfile
+
+# Copy the rest of the source.
+COPY . .
+
+# Build all shared packages and the API.
+RUN pnpm -r build
+
+# --- Runtime stage -----------------------------------------------------------
+FROM node:22-slim AS runner
+
+RUN corepack enable
+
+WORKDIR /app
+ENV NODE_ENV=production
+
+# Copy the built application (including node_modules and compiled dist).
+COPY --from=base /app /app
+
+# Render provides PORT; default to 3000.
+EXPOSE 3000
+CMD ["node", "apps/api/dist/index.js"]

@@ -83,8 +83,9 @@ test("the previous schema upgrades without losing data", { skip }, async () => {
   await d.unsafe(`create schema ${schema}`);
   const previous = await scratch(schema);
   try {
-    // Stop before the incremental-sync and document-job migrations.
-    const previousVersion = MIGRATION_COUNT - 2;
+    // Stop before the incremental-sync and document-job migrations (9/10).
+    // A fixed number keeps this upgrade test stable as new migrations append.
+    const previousVersion = 8;
     await runMigrations(previous, { upTo: previousVersion });
 
     const before = await previous`

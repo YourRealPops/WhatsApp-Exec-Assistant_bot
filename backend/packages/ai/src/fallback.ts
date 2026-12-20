@@ -5,8 +5,10 @@ import type {
   DisconnectResult,
   FindFreeTimeResult,
   GenerateDocumentResult,
+  GetUserProfileResult,
   ListEventsResult,
   ListRemindersResult,
+  ListUserDocumentsResult,
   ManageConnectionsResult,
   ProposeEventChangeResult,
   SaveProfileResult,
@@ -308,6 +310,30 @@ ${probe.url}`
   if (/\btomorrow\b/.test(t) || /\b(today|schedule|agenda|calendar|what.s on|what.s next|meetings?)\b/.test(t)) {
     const res: ListEventsResult | null = await call("list_events", { date });
     return reply(formatEvents(res, tz));
+  }
+
+  if (/\b(my profile|what do you know about me|show profile)\b/.test(t)) {
+    const res: GetUserProfileResult | null = await call("get_user_profile", {});
+    if (!res) return reply("I couldn't read your profile just now — try again in a moment.");
+    const p = res.profile;
+    const lines: string[] = [];
+    if (p?.preferredName || p?.fullName) lines.push(`Name: ${p.preferredName ?? p.fullName}`);
+    if (p?.profession) lines.push(`Profession: ${p.profession}`);
+    if (p?.location) lines.push(`Location: ${p.location}`);
+    for (const f of res.facts.slice(0, 10)) lines.push(`${f.category}.${f.key}: ${f.value}`);
+    for (const e of res.experience.slice(0, 5)) lines.push(`Experience: ${e.role} at ${e.organization}`);
+    for (const s of res.skills.slice(0, 10)) lines.push(`Skill: ${s.name}`);
+    if (res.interests.length > 0) lines.push(`Interests: ${res.interests.map((i) => i.topic).join(", ")}`);
+    return reply(
+      lines.length > 0
+        ? `Your profile:\n${lines.map((l) => `- ${l}`).join("\n")}`
+        : "Your profile is empty. Tell me your name, profession and interests and I'll save them.",
+    );
+  }
+
+  if (/\b(my documents|list documents|document library|saved documents)\b/.test(t)) {
+    const res: ListUserDocumentsResult | null = await call("list_user_documents", {});
+    return reply(res?.message ?? "I couldn't read your documents just now — try again in a moment.");
   }
 
   if (/\bhelp\b|what can you do/.test(t)) {

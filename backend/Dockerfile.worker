@@ -1,0 +1,49 @@
+# syntax=docker/dockerfile:1
+FROM node:22-slim AS base
+
+RUN corepack enable
+
+# Install OCR binaries: tesseract (OCR engine) + poppler-utils (pdftoppm for PDF rasterisation)
+# plus the English language data pack.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
+COPY apps/worker/package.json apps/worker/
+COPY packages/ai/package.json packages/ai/
+COPY packages/calendar/package.json packages/calendar/
+COPY packages/db/package.json packages/db/
+COPY packages/documents/package.json packages/documents/
+COPY packages/profiles/package.json packages/profiles/
+COPY packages/storage/package.json packages/storage/
+COPY packages/whatsapp/package.json packages/whatsapp/
+
+RUN pnpm install --frozen-lockfile
+
+COPY . .
+
+RUN pnpm -r build
+
+# --- Runtime stage -----------------------------------------------------------
+FROM node:22-slim AS runner
+
+RUN corepack enable
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY --from=base /app /app
+
+CMD ["node", "apps/worker/dist/index.js"]

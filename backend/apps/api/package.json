@@ -11,6 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test src/pipeline.test.ts src/intro.test.ts src/routes/auth.test.ts src/history-redaction.test.ts src/decisions.test.ts src/connection-status.test.ts src/proposals.test.ts src/event-lookup.test.ts src/list-events.test.ts src/multi-proposal.test.ts src/documents.test.ts src/calendar-freshness.test.ts",
     "test:calendar": "node --import tsx --test backend/packages/calendar/src/google.test.ts backend/packages/calendar/src/google.create.test.ts",
+    "test:integration": "node --import tsx --test test/document-lifecycle.test.ts",
     "start": "node dist/index.js",
     "lint": "eslint src --ext .ts"
   },
@@ -18,6 +19,9 @@
     "@exec-assistant/ai": "workspace:*",
     "@exec-assistant/calendar": "workspace:*",
     "@exec-assistant/db": "workspace:*",
+    "@exec-assistant/documents": "workspace:*",
+    "@exec-assistant/profiles": "workspace:*",
+    "@exec-assistant/storage": "workspace:*",
     "@exec-assistant/whatsapp": "workspace:*",
     "express": "^4.19.2",
     "dotenv": "^16.4.5"

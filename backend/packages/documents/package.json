@@ -14,9 +14,11 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test src/documents.test.ts"
+    "test": "node --import tsx --test src/documents.test.ts src/ingest.test.ts src/providers.test.ts"
   },
   "dependencies": {
+    "@exec-assistant/db": "workspace:*",
+    "@exec-assistant/storage": "workspace:*",
     "docx": "^9.0.3",
     "jszip": "^3.10.1",
     "pdfkit": "^0.15.0",

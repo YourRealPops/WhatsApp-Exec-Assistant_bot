@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+**/dist
+.env
+.env.*
+*.log
+.git
+.gitignore
+docs
+**/*.test.ts
+**/*.test.js
+coverage
+.DS_Store
+Thumbs.db

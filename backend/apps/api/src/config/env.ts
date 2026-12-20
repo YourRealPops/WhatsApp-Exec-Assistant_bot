@@ -177,6 +177,78 @@ export const env = {
     maxEvents: num("DOCUMENT_MAX_EVENTS", 500),
     maxDays: num("DOCUMENT_MAX_DAYS", 31),
   },
+  /** Private object storage for uploaded documents (Phase 2). */
+  storage: {
+    provider: optional("STORAGE_PROVIDER"),
+    bucket: optional("STORAGE_BUCKET"),
+    region: optional("STORAGE_REGION"),
+    endpoint: optional("STORAGE_ENDPOINT"),
+    accessKey: optional("STORAGE_ACCESS_KEY"),
+    secretKey: optional("STORAGE_SECRET_KEY"),
+    localDir: optional("STORAGE_LOCAL_DIR"),
+  },
+  /** OCR is not bundled; without a provider scanned files report needs_ocr. */
+  ocr: {
+    provider: optional("OCR_PROVIDER"),
+    command: optional("OCR_TESSERACT_PATH"),
+    pdftoppm: optional("OCR_PDFTOPPM_PATH"),
+    language: optional("OCR_LANGUAGE"),
+    maxPages: num("OCR_MAX_PAGES", 10),
+    timeoutMs: num("OCR_TIMEOUT_MS", 60_000),
+  },
+  /** Malware scanning: none (default), or clamav (private clamd). */
+  malware: {
+    provider: optional("MALWARE_SCAN_PROVIDER"),
+    clamavHost: optional("CLAMAV_HOST"),
+    clamavPort: num("CLAMAV_PORT", 3310),
+    required: bool("MALWARE_SCAN_REQUIRED", false),
+  },
+  production:
+    (optional("APP_ENV") ?? optional("NODE_ENV") ?? "").toLowerCase() === "production",
+  /**
+   * Enforce that local storage is only used in development / test.
+   * In staging or production the storage provider must be s3/r2/minio.
+   */
+  enforceStorageProvider: () => {
+    const provider = optional("STORAGE_PROVIDER");
+    const appEnv = (optional("APP_ENV") ?? optional("NODE_ENV") ?? "").toLowerCase();
+    if (appEnv === "production" || appEnv === "staging") {
+      if (!provider || provider === "local") {
+        throw new Error(
+          `APP_ENV=${appEnv} requires a non-local storage provider (s3, r2 or minio). Set STORAGE_PROVIDER to an S3-compatible provider and configure its bucket, region and credentials.`,
+        );
+      }
+    }
+  },
+  /**
+   * When MALWARE_SCAN_REQUIRED is true a clean scan must be established before extraction proceeds.
+   */
+  enforceMalwareRequired: () => {
+    const required = bool("MALWARE_SCAN_REQUIRED", false);
+    const provider = optional("MALWARE_SCAN_PROVIDER");
+    if (required && (!provider || provider === "none")) {
+      throw new Error(
+        `MALWARE_SCAN_REQUIRED=true but no malware scanner provider configured. Set MALWARE_SCAN_PROVIDER to clamav and configure CLAMAV_HOST/CLAMAV_PORT.`,
+      );
+    }
+  },
+  /**
+   * Grace period (ms) for orphan-object reconciliation. New objects are never
+   * deleted before this period elapses.
+   */
+  orphanGracePeriodMs: num("ORPHAN_GRACE_PERIOD_MS", 86_400_000),
+  /** Personal document library limits and retention. */
+  documentLibrary: {
+    maxBytes: num("DOCUMENT_MAX_BYTES", 16 * 1024 * 1024),
+    retentionDays: num("DOCUMENT_TEMP_RETENTION_DAYS", 7),
+    chunkSize: num("DOCUMENT_CHUNK_SIZE", 1200),
+    chunkOverlap: num("DOCUMENT_CHUNK_OVERLAP", 200),
+  },
+  /** Phase feature flags (default on). */
+  features: {
+    profiles: bool("FEATURE_PROFILES_ENABLED", true),
+    documents: bool("FEATURE_DOCUMENT_INTELLIGENCE_ENABLED", true),
+  },
 };
 
 /** Cache for the lazily resolved AES-256-GCM token key (see `env.google.tokenKey`).

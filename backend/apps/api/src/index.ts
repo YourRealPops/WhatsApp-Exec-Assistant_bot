@@ -1,6 +1,7 @@
 import { createDb, encryptLegacyTokens, runMigrations } from "@exec-assistant/db";
 import { createConfiguredSender } from "@exec-assistant/whatsapp";
 import { env } from "./config/env.js";
+import { createConfiguredStorage } from "@exec-assistant/storage";
 import { createApp } from "./app.js";
 import type { PipelineDeps } from "./pipeline.js";
 
@@ -34,9 +35,32 @@ async function main(): Promise<void> {
     if (changed > 0) console.log(`[api] encrypted ${changed} legacy token row(s)`);
   }
 
+  env.enforceStorageProvider();
+  env.enforceMalwareRequired();
+  const { storage, warning: storageWarning } = createConfiguredStorage(
+    {
+      provider: env.storage.provider,
+      bucket: env.storage.bucket,
+      region: env.storage.region,
+      endpoint: env.storage.endpoint,
+      accessKey: env.storage.accessKey,
+      secretKey: env.storage.secretKey,
+      localDir: env.storage.localDir,
+    },
+    { production: env.production },
+  );
+  if (storageWarning) console.warn(`[api] storage: ${storageWarning}`);
+
   const pipeline: PipelineDeps = {
     db,
     sender,
+    storage,
+    meta: {
+      accessToken: env.meta.tryAccessToken(),
+      apiVersion: env.meta.apiVersion,
+    },
+    documentLibrary: env.documentLibrary,
+    features: env.features,
     llm,
     devCalendar: env.devCalendar,
     defaultTimezone: env.defaultTimezone,

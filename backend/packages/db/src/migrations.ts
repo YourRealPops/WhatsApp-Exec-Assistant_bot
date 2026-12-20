@@ -229,6 +229,233 @@ const MIGRATIONS: string[] = [
   create index if not exists document_jobs_user_idx
     on document_jobs (user_id, created_at desc);
   `,
+  `
+  -- Phase 1: user intelligence. Structured personal and professional profile
+  -- facts, kept separate from conversation history and document extracts.
+  -- Provenance (source, confirmed, confirmed_at) lets service code protect
+  -- user-confirmed facts from being overwritten by older extracted data.
+  create table if not exists user_profiles (
+    user_id uuid primary key references users(id) on delete cascade,
+    full_name text,
+    preferred_name text,
+    email text,
+    country text,
+    location text,
+    timezone text,
+    language text,
+    communication_preferences jsonb not null default '{}'::jsonb,
+    profession text,
+    industry text,
+    career_objectives text,
+    business_interests text,
+    salary_expectation text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+
+  create table if not exists profile_facts (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references users(id) on delete cascade,
+    category text not null,
+    key text not null,
+    value text not null,
+    source text not null default 'user'
+      check (source in ('user', 'conversation', 'document', 'inferred')),
+    confirmed boolean not null default false,
+    confirmed_at timestamptz,
+    document_id uuid,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    unique (user_id, category, key)
+  );
+  create index if not exists profile_facts_user_idx
+    on profile_facts (user_id, category);
+
+  create table if not exists professional_experience (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references users(id) on delete cascade,
+    organization text not null,
+    role text not null,
+    start_date text not null default '',
+    end_date text,
+    is_current boolean not null default false,
+    description text,
+    source text not null default 'user'
+      check (source in ('user', 'conversation', 'document', 'inferred')),
+    confirmed boolean not null default false,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    unique (user_id, organization, role, start_date)
+  );
+
+  create table if not exists professional_education (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references users(id) on delete cascade,
+    institution text not null,
+    qualification text not null,
+    field text,
+    start_date text not null default '',
+    end_date text,
+    description text,
+    source text not null default 'user'
+      check (source in ('user', 'conversation', 'document', 'inferred')),
+    confirmed boolean not null default false,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    unique (user_id, institution, qualification, start_date)
+  );
+
+  create table if not exists professional_skills (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references users(id) on delete cascade,
+    name text not null,
+    level text,
+    source text not null default 'user'
+      check (source in ('user', 'conversation', 'document', 'inferred')),
+    confirmed boolean not null default false,
+    created_at timestamptz not null default now(),
+    unique (user_id, name)
+  );
+
+  create table if not exists user_preferences (
+    user_id uuid primary key references users(id) on delete cascade,
+    research_frequency text,
+    notification_frequency text,
+    document_retention text not null default 'temporary'
+      check (document_retention in ('temporary', 'permanent')),
+    monitored_subjects text[] not null default '{}',
+    preferred_opportunities text[] not null default '{}',
+    updated_at timestamptz not null default now()
+  );
+
+  create table if not exists user_interests (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references users(id) on delete cascade,
+    topic text not null,
+    kind text not null default 'interest',
+    source text not null default 'user'
+      check (source in ('user', 'conversation', 'document', 'inferred')),
+    created_at timestamptz not null default now(),
+    unique (user_id, topic)
+  );
+  `,
+  `
+  -- Phase 2: personal document library. Binaries live in private object
+  -- storage (storage_key); Postgres keeps metadata, versions, extracted text,
+  -- search chunks and processing jobs. Originals are never overwritten: every
+  -- revision is a new document_versions row.
+  create table if not exists user_documents (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references users(id) on delete cascade,
+    title text not null,
+    filename text not null,
+    mime_type text not null,
+    size_bytes bigint not null,
+    doc_type text,
+    purpose text,
+    retention text not null default 'temporary'
+      check (retention in ('temporary', 'permanent')),
+    expires_at timestamptz,
+    status text not null default 'uploaded'
+      check (status in ('uploaded', 'processing', 'ready', 'failed', 'expired', 'deleted')),
+    error text,
+    current_version_id uuid,
+    source text not null default 'whatsapp',
+    source_message_id text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    deleted_at timestamptz
+  );
+  create unique index if not exists user_documents_source_msg_idx
+    on user_documents (user_id, source_message_id)
+    where source_message_id is not null;
+  create index if not exists user_documents_user_idx
+    on user_documents (user_id, created_at desc);
+  create index if not exists user_documents_expiry_idx
+    on user_documents (expires_at)
+    where retention = 'temporary' and status not in ('expired', 'deleted');
+
+  create table if not exists document_versions (
+    id uuid primary key default gen_random_uuid(),
+    document_id uuid not null references user_documents(id) on delete cascade,
+    version int not null check (version > 0),
+    parent_version_id uuid references document_versions(id) on delete set null,
+    filename text not null,
+    mime_type text not null,
+    size_bytes bigint not null,
+    storage_key text not null,
+    sha256 text,
+    change_description text,
+    created_by text not null default 'user',
+    created_at timestamptz not null default now(),
+    unique (document_id, version)
+  );
+  create index if not exists document_versions_doc_idx
+    on document_versions (document_id, version desc);
+
+  create table if not exists document_extractions (
+    id uuid primary key default gen_random_uuid(),
+    document_id uuid not null references user_documents(id) on delete cascade,
+    version_id uuid not null references document_versions(id) on delete cascade,
+    text_content text not null default '',
+    metadata jsonb not null default '{}'::jsonb,
+    extractor text not null,
+    status text not null default 'done'
+      check (status in ('done', 'needs_ocr', 'failed')),
+    error text,
+    created_at timestamptz not null default now(),
+    unique (version_id)
+  );
+
+  create table if not exists document_chunks (
+    id uuid primary key default gen_random_uuid(),
+    document_id uuid not null references user_documents(id) on delete cascade,
+    version_id uuid not null references document_versions(id) on delete cascade,
+    chunk_index int not null,
+    content text not null,
+    created_at timestamptz not null default now(),
+    unique (version_id, chunk_index)
+  );
+  create index if not exists document_chunks_doc_idx
+    on document_chunks (document_id, version_id);
+  create index if not exists document_chunks_fts_idx
+    on document_chunks using gin (to_tsvector('simple', content));
+
+  create table if not exists document_processing_jobs (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references users(id) on delete cascade,
+    document_id uuid not null references user_documents(id) on delete cascade,
+    version_id uuid not null references document_versions(id) on delete cascade,
+    kind text not null default 'extract' check (kind in ('extract', 'cleanup')),
+    status text not null default 'queued'
+      check (status in ('queued', 'processing', 'done', 'failed')),
+    attempts int not null default 0,
+    max_attempts int not null default 3,
+    next_attempt_at timestamptz,
+    error text,
+    created_at timestamptz not null default now(),
+    started_at timestamptz,
+    completed_at timestamptz,
+    updated_at timestamptz not null default now(),
+    unique (document_id, version_id, kind)
+  );
+  create index if not exists document_processing_jobs_queue_idx
+    on document_processing_jobs (next_attempt_at) where status = 'queued';
+  `,
+  `
+  -- Phase 2 stabilization: malware scan state per document version and a
+  -- quarantined document status so infected files are never extracted or
+  -- exposed to AI tools. Additive only.
+  alter table document_versions
+    add column if not exists malware_status text not null default 'pending'
+      check (malware_status in ('pending', 'clean', 'infected', 'skipped', 'error')),
+    add column if not exists malware_detail text,
+    add column if not exists malware_scanned_at timestamptz;
+
+  alter table user_documents drop constraint if exists user_documents_status_check;
+  alter table user_documents add constraint user_documents_status_check
+    check (status in ('uploaded', 'processing', 'ready', 'failed', 'expired', 'deleted', 'quarantined'));
+  `,
 ];
 
 export const MIGRATION_COUNT = MIGRATIONS.length;

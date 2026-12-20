@@ -19,7 +19,22 @@ import {
   type LlmConfig,
   type LlmMessage,
 } from "@exec-assistant/ai";
-import type { Button, InboundMessage, Sender } from "@exec-assistant/whatsapp";
+import {
+  MediaDownloadError,
+  downloadWhatsAppMedia,
+  type Button,
+  type InboundMessage,
+  type Sender,
+} from "@exec-assistant/whatsapp";
+import {
+  bumpDocumentMetric,
+  createDocument,
+  logDocumentEvent,
+  validateUpload,
+  type DocumentRetention,
+} from "@exec-assistant/documents";
+import type { DocumentStorage } from "@exec-assistant/storage";
+import { getPreferences } from "@exec-assistant/profiles";
 import { buildTools, ensureDevEvents } from "./tools.js";
 import type { GoogleConfig } from "./calendar-access.js";
 import { handleDecision } from "./decisions.js";
@@ -64,6 +79,19 @@ export interface PipelineDeps {
   reminderOffsets?: number[];
   maxOffsetMinutes?: number;
   document?: { maxEvents: number; maxDays: number };
+  /** Private object storage for the personal document library. */
+  storage?: DocumentStorage | null;
+  /** Meta credentials used to download inbound WhatsApp media. */
+  meta?: { accessToken?: string; apiVersion?: string };
+  /** Upload limits, default retention and chunking for the document library. */
+  documentLibrary?: {
+    maxBytes: number;
+    retentionDays: number;
+    chunkSize: number;
+    chunkOverlap: number;
+  };
+  /** Feature flags: Phase 1 (profiles) and Phase 2 (documents). */
+  features?: { profiles?: boolean; documents?: boolean };
 }
 
 /**
@@ -128,6 +156,15 @@ export async function processInbound(
           ),
         );
 
+      if (msg.media) {
+        await handleInboundMedia(deps, {
+          userId: user.id,
+          phone: user.phone,
+          message: msg,
+        });
+        continue;
+      }
+
       if (!msg.text) {
         await safeSend(
           deps,
@@ -155,6 +192,157 @@ export async function processInbound(
  * Core conversation turn: history → agent (LLM or fallback) → reply → send.
  * Used by both the webhook pipeline and the local CLI.
  */
+/**
+ * Inbound file handling: download from Meta, validate the real file signature
+ * and size, store privately, and queue extraction in the worker. The user
+ * gets an honest acknowledgement — never a claim that reading is finished.
+ */
+export async function handleInboundMedia(
+  deps: Pick<PipelineDeps, "db" | "sender" | "storage" | "meta" | "documentLibrary">,
+  opts: { userId: string; phone: string; message: InboundMessage },
+): Promise<void> {
+  const reply = async (text: string): Promise<void> => {
+    await saveMessage(deps.db, {
+      id: `out:${randomUUID()}`,
+      userId: opts.userId,
+      direction: "outbound",
+      body: redactQueryValues(text),
+    });
+    console.log(`[pipeline] → ${opts.phone} (document): ${text}`);
+    await safeSend(deps, opts.phone, text);
+  };
+
+  const media = opts.message.media;
+  if (!media) return;
+  bumpDocumentMetric("documents_received");
+  logDocumentEvent("document_received", {
+    userId: opts.userId,
+    status: media.kind,
+    bytes: undefined,
+  });
+  if (!deps.storage) {
+    return reply(
+      "I can't receive files right now because document storage is not set up on this server.",
+    );
+  }
+  if (!deps.meta?.accessToken) {
+    return reply(
+      "I can't download WhatsApp files right now because the WhatsApp connection is not fully configured.",
+    );
+  }
+  const cfg = deps.documentLibrary ?? {
+    maxBytes: 16 * 1024 * 1024,
+    retentionDays: 7,
+    chunkSize: 1200,
+    chunkOverlap: 200,
+  };
+
+  let downloaded: { buffer: Buffer; mimeType: string };
+  try {
+    downloaded = await downloadWhatsAppMedia({
+      mediaId: media.id,
+      accessToken: deps.meta.accessToken,
+      apiVersion: deps.meta.apiVersion,
+      maxBytes: cfg.maxBytes,
+    });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    logDocumentEvent("document_rejected", {
+      userId: opts.userId,
+      status: "download_failed",
+      reason: err instanceof MediaDownloadError ? err.code : reason,
+    });
+    bumpDocumentMetric("documents_rejected");
+    if (err instanceof MediaDownloadError && err.code === "too_large") {
+      return reply(
+        `That file is too large. The limit is ${Math.max(1, Math.round(cfg.maxBytes / (1024 * 1024)))} MB.`,
+      );
+    }
+    console.error(
+      `[pipeline] media download failed for ${opts.message.id}: ${reason}`,
+    );
+    return reply("I couldn't download that file from WhatsApp. Please try sending it again.");
+  }
+
+  const filename =
+    media.filename ??
+    (media.kind === "image" ? `image-${Date.now()}.jpg` : "document");
+  const validation = validateUpload({
+    buffer: downloaded.buffer,
+    mimeType: downloaded.mimeType || media.mimeType,
+    filename,
+    maxBytes: cfg.maxBytes,
+  });
+  if (!validation.ok) {
+    logDocumentEvent("document_rejected", {
+      userId: opts.userId,
+      status: validation.unsupported ? "unsupported" : "invalid",
+      reason: validation.reason,
+      bytes: downloaded.buffer.length,
+    });
+    bumpDocumentMetric("documents_rejected");
+    return reply(`I couldn't accept that file: ${validation.reason}.`);
+  }
+
+  let retention: DocumentRetention = "temporary";
+  try {
+    const prefs = await getPreferences(deps.db, opts.userId);
+    if (prefs.document_retention === "permanent") retention = "permanent";
+  } catch {
+    // A missing preferences row simply means the default (temporary).
+  }
+  if (/\b(permanent|forever|keep it|keep this|save it permanently)\b/i.test(media.caption ?? "")) {
+    retention = "permanent";
+  }
+
+  try {
+    const { document, duplicate } = await createDocument(deps.db, deps.storage, {
+      userId: opts.userId,
+      filename,
+      mimeType: validation.mimeType,
+      buffer: downloaded.buffer,
+      kind: validation.kind,
+      title: validation.title,
+      retention,
+      retentionDays: cfg.retentionDays,
+      source: "whatsapp",
+      sourceMessageId: opts.message.id,
+    });
+    if (duplicate) {
+      logDocumentEvent("document_duplicate", {
+        userId: opts.userId,
+        documentId: document.id,
+        status: "duplicate",
+      });
+      bumpDocumentMetric("documents_duplicate");
+      return reply(`I already have "${document.title}".`);
+    }
+    logDocumentEvent("document_stored", {
+      userId: opts.userId,
+      documentId: document.id,
+      status: document.status,
+      bytes: downloaded.buffer.length,
+    });
+    const keep =
+      retention === "permanent"
+        ? "I'll keep it until you ask me to delete it."
+        : `I'll keep it for ${cfg.retentionDays} days unless you ask me to keep it permanently.`;
+    return reply(
+      `Got "${document.title}". I'm reading it now and will tell you when it's ready. ${keep}`,
+    );
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    logDocumentEvent("storage_error", {
+      userId: opts.userId,
+      status: "store_failed",
+      reason,
+    });
+    bumpDocumentMetric("storage_errors");
+    console.error(`[pipeline] could not store upload from ${opts.phone}: ${reason}`);
+    return reply("I couldn't save that file just now. Please try again in a moment.");
+  }
+}
+
 export async function handleUserText(
   deps: PipelineDeps,
   opts: {
@@ -235,6 +423,12 @@ export async function handleUserText(
     reminderOffsets: deps.reminderOffsets,
     maxOffsetMinutes: deps.maxOffsetMinutes,
     document: deps.document,
+    llm: deps.llm ?? null,
+    sender: deps.sender,
+    phone: opts.phone,
+    storage: deps.storage ?? null,
+    documentLibrary: deps.documentLibrary,
+    features: deps.features,
   });
 
   const result = await dispatchOrRun({
